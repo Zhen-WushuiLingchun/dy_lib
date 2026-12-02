@@ -19,27 +19,35 @@
 # 查询（不需要 cookie）
 node scripts/answer_paper.js examples/questions.sample.json
 
-# 完整一轮（需要 cookie）。浏览器常驻，每条命令都是短命进程，断了随时重连不丢试卷
+# 取 cookie（有头 Chrome，登录后自动打印；会校验该 session 能否打开考试页）
+node scripts/get_cookie.js
+
+# 方式 A（推荐）：分步式 examctl —— 浏览器常驻，每条命令都是短命进程，断了可重连、不丢试卷
 export EXAM_COOKIE="ASP.NET_SessionId 的值"
 node scripts/examctl.js chrome            # 启动常驻有头 Chrome（调试端口 9611），只需一次
 node scripts/examctl.js open  run1        # 打开考试页（未开考则停在“开始考试”页）
-node scripts/examctl.js start run1        # 开考 -> questions.json + 题库匹配 -> answers.json / unmatched.json
+node scripts/examctl.js start run1        # 开考 -> questions.json + 题库匹配
 node scripts/examctl.js list  run1        # 看需要补答的题（含题库弱匹配参考）
 node scripts/examctl.js apply run1 '{"12":"34567"}'   # 补答：键=题目 idx，值=option.id
 node scripts/examctl.js fill  run1        # 填进页面（不提交），可反复执行
 node scripts/examctl.js submit run1       # 交卷 -> result.html -> parsed.json -> score.json
-node scripts/examctl.js merge run1        # 合并进 data/bank.json + bank.csv，冲突写 data/conflicts_exam.md
-node scripts/examctl.js status            # 随时查看当前标签页状态
+node scripts/examctl.js merge run1        # 合并进 data/bank.json + bank.csv
+node scripts/examctl.js status            # 查看当前标签页状态
 node scripts/examctl.js close             # 关闭常驻浏览器
+
+# 方式 B（备用）：单进程流水线（一条链路跑完，调试时才用）
+node scripts/exam_runner.js run1
+node scripts/prepare_answers.js run1
+# 依据 unmatched.json 补答，写入 runs/run1/overrides.json（{"idx":"optionId"}）
+node scripts/merge_ready.js run1          # -> answers.ready.json
+node scripts/parse_result.js run1
+node scripts/merge_exam.js run1
 ```
 
-`submit` 前会打印页面勾选数量，`fill` 输出 `{ok, miss, filled}`，务必确认 `miss` 为空、`filled` 等于题数再交卷。
-
-`examctl.js` 环境变量：`EXAM_COOKIE`（必填）、`CDP_PORT`（默认 9611）、`CHROME_PROFILE`（默认 `~/.dy-lib-chrome`）、`CHROME_PATH`、`EXAM_URL`、`MATCH_MIN`（默认 0.75）、`HOLD_SEC`（交卷前等待秒数，默认 0）。
-
-> 为什么不建议用整条流水线的长进程：进程一旦被杀（工具超时、作业回收）浏览器随之退出，试卷就丢了。常驻浏览器 + 短命令没有这个问题。
-
-旧的单进程脚本（`exam_runner.js` / `prepare_answers.js` / `parse_result.js` / `merge_exam.js`）仍保留可用，但需要自己起 Chrome 且一条链路跑完，调试时才用。
+- `examctl.js` 环境变量：`EXAM_COOKIE`（必填）、`CDP_PORT`（默认 9611）、`CHROME_PROFILE`（默认 `~/.dy-lib-chrome`）、`CHROME_PATH`、`EXAM_URL`、`MATCH_MIN`（默认 0.75）、`HOLD_SEC`（交卷前等待秒数，默认 0）。
+- `exam_runner.js` 的 `HOLD_SEC`（默认 120）计的是**答完题之后**的停顿，用于人工复核；`KEEP_OPEN=1` 交卷后保持浏览器打开；各阶段自动截图（`00-before-start` / `01-questions` / `02-answered` / `03-result`）。
+- `get_cookie.js` 的登录判定不是"拿到 cookie"，而是带 cookie 请求考试页、页面出现「开始考试」才算成功（未登录也会下发 cookie）。
+- 为什么不用单一长进程：进程一旦被杀（工具超时、作业回收），浏览器随之退出，试卷就丢了。常驻浏览器 + 短命令没有这个问题。
 
 ## 回答流程（Agent 视角）
 
@@ -80,7 +88,9 @@ node scripts/examctl.js close             # 关闭常驻浏览器
 | `scripts/shot.js` | 对常驻浏览器截图并统计勾选数量，交卷前核对 |
 | `scripts/lib_match.js` | 归一化、Dice 相似度、题干匹配、选项匹配 |
 | `scripts/answer_paper.js` | 单次查询 CLI |
-| `scripts/exam_runner.js` | CDP 驱动 Chrome：开考、导出题目、等待答案、交卷、存结果页 |
+| `scripts/get_cookie.js` | 有头 Chrome 登录后取 ASP.NET_SessionId 并验证登录态 |
+| `scripts/merge_ready.js` | 合并题库命中与人工补答为 nswers.ready.json，校验下标与 optionId |
+| `scripts/exam_runner.js` | CDP 驱动 Chrome：开考、导出题目、等待答案、交卷、存结果页；阶段截图与 HOLD_SEC 复核 |
 | `scripts/prepare_answers.js` | 用题库为一次考试生成答案 |
 | `scripts/parse_result.js` | 解析结果页（含参考答案）并算分 |
 | `scripts/merge_exam.js` | 合并答案、去重、重建 CSV、记录冲突 |
